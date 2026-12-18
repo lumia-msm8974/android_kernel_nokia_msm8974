@@ -8598,10 +8598,30 @@ void cpuacct_charge(struct task_struct *tsk, u64 cputime)
 	rcu_read_unlock();
 }
 
+/* bacon: Android keeps process groups in /acct; system_server (CAP_SYS_NICE) must be
+ * able to move other uids' processes there, like in the cpu cgroup. */
+static int
+cpuacct_allow_attach(struct cgroup *cgrp, struct cgroup_taskset *tset)
+{
+	const struct cred *cred = current_cred(), *tcred;
+	struct task_struct *task;
+
+	cgroup_taskset_for_each(task, cgrp, tset) {
+		tcred = __task_cred(task);
+
+		if ((current != task) && !capable(CAP_SYS_NICE) &&
+		    cred->euid != tcred->uid && cred->euid != tcred->suid)
+			return -EACCES;
+	}
+
+	return 0;
+}
+
 struct cgroup_subsys cpuacct_subsys = {
 	.name = "cpuacct",
 	.create = cpuacct_create,
 	.destroy = cpuacct_destroy,
+	.allow_attach = cpuacct_allow_attach,
 	.populate = cpuacct_populate,
 	.subsys_id = cpuacct_subsys_id,
 };

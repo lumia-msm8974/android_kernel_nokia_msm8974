@@ -47,6 +47,19 @@
  * is never used here. The RPM tells whether it
  * happened in /sys/kernel/debug/rpm_master_stats (APSS numshutdowns) and
  * rpm_stats (xosd, vmin).
+ *
+ * CPU hotplug (system suspend takes cores 1-3 offline) uses the same
+ * collapse: the offline core publishes its mailbox and makes the same
+ * TERMINATE_PC call with the L2 left on, but msm_pm_boot_vector[cpu] is
+ * msm_secondary_startup instead of cpu_resume, so the SGI of
+ * boot_secondary() brings it back through the firmware, the mailbox and the
+ * holding pen as a starting core. Nothing else changes for an offline core:
+ * its clocks and its Krait regulator stay as in an idle collapse (the
+ * cpufreq and krait-regulator hotplug notifiers do nothing on this
+ * firmware). hp_entered / hp_resumed count these, hp_kill_timeout the times
+ * platform_cpu_kill() did not see the core collapse within 100 ms; such a
+ * core is listed in hp_unseen until it is online again, and meanwhile
+ * lpm_levels uses no system level (L2 on, no RPM sleep set).
  */
 
 #include <linux/init.h>
@@ -79,6 +92,28 @@ module_param_named(entered, tzpc_entered.counter, int, 0444);
 module_param_named(resumed, tzpc_resumed.counter, int, 0444);
 module_param_named(fallthru, tzpc_fallthru.counter, int, 0444);
 module_param_named(nobox, tzpc_nobox.counter, int, 0444);
+
+/* Offline cores (CPU hotplug, system suspend) */
+static atomic_t tzpc_hp_entered = ATOMIC_INIT(0);
+static atomic_t tzpc_hp_resumed = ATOMIC_INIT(0);
+static atomic_t tzpc_hp_kill_timeout = ATOMIC_INIT(0);
+module_param_named(hp_entered, tzpc_hp_entered.counter, int, 0444);
+module_param_named(hp_resumed, tzpc_hp_resumed.counter, int, 0444);
+module_param_named(hp_kill_timeout, tzpc_hp_kill_timeout.counter, int, 0444);
+/* Set while an offline core has its mailbox published for a collapse */
+static DEFINE_PER_CPU(bool, tzpc_hp_pending);
+/*
+ * Bit n = CPU n went offline but platform_cpu_kill() did not see it
+ * collapsed: it may still run (in its retry loop). Until it is back online
+ * lpm_levels keeps the L2 on and sends no RPM sleep set.
+ */
+static unsigned long tzpc_hp_unseen;
+module_param_named(hp_unseen, tzpc_hp_unseen, ulong, 0444);
+
+bool lumia_tzpc_offline_unseen(void)
+{
+	return tzpc_hp_unseen != 0;
+}
 
 /*
  * Krait CP15 state Windows saves around a power collapse (qcpep8974.sys,
@@ -198,6 +233,11 @@ void lumia_tzpc_before_pc(unsigned int cpu, unsigned long entry)
 	writel_relaxed(cpu_logical_map(cpu), box);
 	dsb();
 	atomic_inc(&tzpc_entered);
+	if (!cpu_online(cpu)) {
+		/* CPU hotplug: comes back in lumia_tzpc_secondary_init() */
+		per_cpu(tzpc_hp_pending, cpu) = true;
+		atomic_inc(&tzpc_hp_entered);
+	}
 }
 
 void lumia_tzpc_after_pc(unsigned int cpu)
@@ -222,6 +262,7 @@ void lumia_tzpc_after_pc(unsigned int cpu)
 		writel_relaxed(0xffffffff, box);
 		dsb();
 		atomic_inc(&tzpc_fallthru);
+		per_cpu(tzpc_hp_pending, cpu) = false;
 	} else {
 		atomic_inc(&tzpc_resumed);
 		if (tzpc_c15) {
@@ -239,6 +280,45 @@ void lumia_tzpc_after_pc(unsigned int cpu)
 			}
 		}
 	}
+}
+
+/*
+ * A secondary core is starting again (msm_platform_secondary_init(), warm
+ * boots only). When it went offline through a collapse, give it back the
+ * CPMR it had: an idle collapse restores it in lumia_tzpc_after_pc(), which
+ * a core that restarts in msm_secondary_startup never reaches.
+ */
+void lumia_tzpc_secondary_init(unsigned int cpu)
+{
+	if (!msm_tz_restricted())
+		return;
+
+	clear_bit(cpu, &tzpc_hp_unseen);
+	/* Not set when the core came back without a collapse (fall-through) */
+	if (!per_cpu(tzpc_hp_pending, cpu))
+		return;
+
+	per_cpu(tzpc_hp_pending, cpu) = false;
+	atomic_inc(&tzpc_hp_resumed);
+	if (tzpc_c15) {
+		u32 now[6], *old = per_cpu(tzpc_c15_saved, cpu).v;
+
+		tzpc_c15_read(now);
+		if (now[0] != old[0]) {
+			tzpc_c15diff |= BIT(0);
+			asm volatile("mcr p15, 7, %0, c15, c0, 5"
+				     : : "r" (old[0]));
+			isb();
+		}
+	}
+}
+
+void lumia_tzpc_kill_timeout(unsigned int cpu)
+{
+	set_bit(cpu, &tzpc_hp_unseen);
+	atomic_inc(&tzpc_hp_kill_timeout);
+	pr_warn("lumia_tzpc: CPU%u offline but not seen collapsed after 100 ms\n",
+		cpu);
 }
 
 #ifdef CONFIG_DEBUG_FS

@@ -22,6 +22,9 @@
 #include <linux/io.h>
 #include <linux/err.h>
 #include <linux/types.h>
+#include <linux/delay.h>
+#include <linux/random.h>
+#include <linux/string.h>
 #include <mach/msm_iomap.h>
 #include <mach/socinfo.h>
 #include <mach/msm_bus.h>
@@ -393,6 +396,37 @@ static void _first_msm_drbg_init(struct msm_rng_device *msm_rng_dev)
 }
 #endif
 
+#define SEED_BYTES (2 * Q_HW_DRBG_BLOCK_BYTES)
+
+/*
+ * Seed the kernel's pool from the hardware once. Interrupts are the only
+ * other credited source, one bit a second at most: on an idle system
+ * getrandom() callers slept for minutes at boot.
+ */
+static void __devinit msm_rng_seed_pool(struct msm_rng_device *msm_rng_dev)
+{
+	u32 buf[(SEED_BYTES + Q_HW_DRBG_BLOCK_BYTES) / sizeof(u32)];
+	size_t got = 0;
+	int tries;
+	int n;
+
+	/* a read returns up to one block; the FIFO is empty right after enable */
+	for (tries = 0; tries < 50 && got < SEED_BYTES; tries++) {
+		n = msm_rng_direct_read(msm_rng_dev, (u8 *)buf + got);
+		if (n > 0)
+			got += n;
+		else
+			usleep_range(1000, 2000);
+	}
+
+	if (got)
+		/* credit half a bit for each bit read */
+		add_hwgenerator_randomness((const char *)buf, got, got * 4);
+	else
+		dev_warn(&msm_rng_dev->pdev->dev, "no data to seed the pool\n");
+	memzero_explicit(buf, sizeof(buf));
+}
+
 static int __devinit msm_rng_probe(struct platform_device *pdev)
 {
 	struct resource *res;
@@ -467,6 +501,8 @@ static int __devinit msm_rng_probe(struct platform_device *pdev)
 
 	if (error)
 		goto rollback_clk;
+
+	msm_rng_seed_pool(msm_rng_dev);
 
 	/* register with hwrng framework */
 	msm_rng.priv = (unsigned long) msm_rng_dev;

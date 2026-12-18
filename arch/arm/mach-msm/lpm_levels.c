@@ -124,6 +124,13 @@ module_param_named(
 static int msm_pm_sleep_time_override;
 module_param_named(sleep_time_override,
 	msm_pm_sleep_time_override, int, S_IRUGO | S_IWUSR | S_IWGRP);
+
+/*
+ * Lumia (restricted TrustZone): longest suspend in seconds when nothing else
+ * gives the MPM a wake-up time, see lpm_system_prepare(). 0 disables it.
+ */
+static unsigned int suspend_max_secs = 3600;
+module_param(suspend_max_secs, uint, 0644);
 static uint64_t suspend_wake_time;
 
 static int num_powered_cores;
@@ -292,6 +299,16 @@ static int lpm_system_mode_select(
 		if (!system_level->available)
 			continue;
 
+		/*
+		 * Lumia: an offline core that was not seen collapsed may
+		 * still be running (lumia-tzpc.c). It is not counted in
+		 * num_powered_cores: keep the L2 as it is and the RPM awake.
+		 */
+		if (lumia_tzpc_offline_unseen() &&
+		    (system_level->notify_rpm ||
+		     system_level->l2_mode > default_l2_mode))
+			continue;
+
 		if (system_level->sync &&
 			system_level->num_cpu_votes != num_powered_cores)
 			continue;
@@ -383,6 +400,18 @@ static void lpm_system_prepare(struct lpm_system_state *system_state,
 			suspend_wake_time =  msm_pm_sleep_time_override;
 		if (!from_idle)
 			us = USEC_PER_SEC * suspend_wake_time;
+
+		/*
+		 * Lumia (restricted TrustZone): with no MPM wake-up time the
+		 * RPM of the Windows Phone firmware stops waking the SoC (a 7 s
+		 * and a 9 s RTC alarm were missed) and the SoC is reset through
+		 * PS_HOLD about 12 s after suspend entry; with a wake-up time of
+		 * 4 s and 20 s it resumed normally. So always give the MPM one,
+		 * at most 86400 s (the sclk count below must fit in 32 bits).
+		 */
+		if (!from_idle && !us && msm_tz_restricted())
+			us = USEC_PER_SEC *
+				(u64)min_t(unsigned int, suspend_max_secs, 86400);
 
 		do_div(us, USEC_PER_SEC/SCLK_HZ);
 		sclk = (uint32_t)us;

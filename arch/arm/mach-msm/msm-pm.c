@@ -471,14 +471,21 @@ static inline void msm_pc_inc_debug_count(uint32_t cpu,
 static bool msm_pm_pc_hotplug(void)
 {
 	uint32_t cpu = smp_processor_id();
+	unsigned int flag = SCM_CMD_CORE_HOTPLUGGED;
+
+	/*
+	 * Lumia: the Windows TrustZone gets the flags of an idle collapse
+	 * with the L2 on, the only ones known to work there (lumia-tzpc.c).
+	 */
+	if (msm_tz_restricted())
+		flag = MSM_SCM_L2_ON;
 
 	if (msm_pm_is_L1_writeback())
 		flush_cache_louis();
 
 	msm_pc_inc_debug_count(cpu, MSM_PC_ENTRY_COUNTER);
 
-	scm_call_atomic1(SCM_SVC_BOOT, SCM_CMD_TERMINATE_PC,
-			SCM_CMD_CORE_HOTPLUGGED);
+	scm_call_atomic1(SCM_SVC_BOOT, SCM_CMD_TERMINATE_PC, flag);
 
 	/* Should not return here */
 	msm_pc_inc_debug_count(cpu, MSM_PC_FALLTHRU_COUNTER);
@@ -542,12 +549,20 @@ static bool __ref msm_pm_spm_power_collapse(
 	bool collapsed = 0;
 	int ret;
 	bool save_cpu_regs = !cpu || from_idle;
+	/*
+	 * Lumia: CPU0 enters system suspend through the same firmware
+	 * collapse as idle. Run the CPU PM notifiers there too (GIC CPU
+	 * interface, VFP, debug): on this firmware only the idle sequence is
+	 * known to come back, and nothing else restores that state after the
+	 * warm boot through the UEFI mailbox.
+	 */
+	bool cpu_pm = from_idle || (msm_tz_restricted() && cpu_online(cpu));
 
 	if (MSM_PM_DEBUG_POWER_COLLAPSE & msm_pm_debug_mask)
 		pr_info("CPU%u: %s: notify_rpm %d\n",
 			cpu, __func__, (int) notify_rpm);
 
-	if (from_idle)
+	if (cpu_pm)
 		cpu_pm_enter();
 
 	ret = msm_spm_set_low_power_mode(
@@ -582,7 +597,7 @@ static bool __ref msm_pm_spm_power_collapse(
 
 	msm_pm_boot_config_after_pc(cpu);
 
-	if (from_idle)
+	if (cpu_pm)
 		cpu_pm_exit();
 
 	if (MSM_PM_DEBUG_POWER_COLLAPSE & msm_pm_debug_mask)
@@ -851,6 +866,19 @@ int msm_pm_wait_cpu_shutdown(unsigned int cpu)
 		if (acc_sts & msm_pm_slp_sts[cpu].mask)
 			return 0;
 		udelay(100);
+		/*
+		 * Lumia: the core may fall through the firmware call and
+		 * wait in its retry loop, or the status may never show a
+		 * standalone collapse. Do not spin forever: give up after
+		 * 100 ms and let lumia-tzpc.c count it.
+		 */
+		if (msm_tz_restricted()) {
+			if (++timeout > 1010) {
+				lumia_tzpc_kill_timeout(cpu);
+				return 0;
+			}
+			continue;
+		}
 		WARN(++timeout == 20, "CPU%u didn't collapse in 2 ms\n", cpu);
 	}
 
@@ -871,6 +899,21 @@ void msm_pm_cpu_enter_lowpower(unsigned int cpu)
 
 	if (MSM_PM_DEBUG_HOTPLUG & msm_pm_debug_mask)
 		pr_notice("CPU%u: %s: shutting down cpu\n", cpu, __func__);
+
+	/*
+	 * Lumia: an offline core uses the standalone power collapse of
+	 * lumia-tzpc.c, as in idle, whatever the suspend_enabled attributes
+	 * say. Their default for a secondary core is the full power
+	 * collapse, whose SAW2 sequence with the RPM handshake hangs the
+	 * phone. Without lumia-tzpc the core waits in WFI.
+	 */
+	if (msm_tz_restricted()) {
+		if (lumia_tzpc_cpu_allowed(cpu))
+			msm_pm_power_collapse_standalone(false);
+		else
+			msm_pm_swfi(false);
+		return;
+	}
 
 	if (allow[MSM_PM_SLEEP_MODE_POWER_COLLAPSE])
 		msm_pm_power_collapse(false);

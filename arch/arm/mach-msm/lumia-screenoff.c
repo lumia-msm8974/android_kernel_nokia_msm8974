@@ -67,6 +67,11 @@ static unsigned int groups;
 static bool always;
 static unsigned int max_freq;
 static unsigned int doze_groups = HANDOFF_GRP_BUS | HANDOFF_GRP_KRAIT;
+/*
+ * groups dropped with the screen on (0 = none): on the 930, home screen,
+ * brightness 100, 0x31 took the battery from 277 to 244 mA
+ */
+static unsigned int on_groups;
 static unsigned int delay_ms = 2000;
 
 static void screenoff_work_fn(struct work_struct *work);
@@ -92,7 +97,7 @@ static void screenoff_work_fn(struct work_struct *work)
 	else if (screen_state == SCREEN_DOZE)
 		want = groups & doze_groups & HANDOFF_GRP_ALL;
 	else
-		want = 0;
+		want = on_groups & HANDOFF_GRP_ALL;
 	if (want != applied_groups) {
 		rc = msm_clock_handoff_set(want);
 		if (rc)
@@ -197,15 +202,17 @@ module_param_cb(max_freq, &screenoff_param_ops, &max_freq, 0644);
 MODULE_PARM_DESC(max_freq, "CPU frequency cap with the screen off (kHz)");
 module_param_cb(doze_groups, &screenoff_param_ops, &doze_groups, 0644);
 MODULE_PARM_DESC(doze_groups, "part of groups also dropped while the panel dozes");
+module_param_cb(on_groups, &screenoff_param_ops, &on_groups, 0644);
+MODULE_PARM_DESC(on_groups, "handoff vote groups to drop with the screen on");
 module_param(delay_ms, uint, 0644);
 MODULE_PARM_DESC(delay_ms, "wait after screen off before dropping (ms)");
 
 static int screenoff_show(struct seq_file *m, void *unused)
 {
 	mutex_lock(&screenoff_lock);
-	seq_printf(m, "screen %s, groups %#x, always %d, dropped %#x, cap %u kHz\n",
+	seq_printf(m, "screen %s, groups %#x, always %d, dropped %#x, cap %u kHz, on_groups %#x\n",
 		   screen_names[screen_state], groups, always, applied_groups,
-		   applied_cap);
+		   applied_cap, on_groups);
 	mutex_unlock(&screenoff_lock);
 	seq_puts(m, "groups: 01 bus, 02 qdss, 04 gpu/ocmem, 08 mmss, 10 vdd_dig, 20 krait, 40 rest, 80 xo, 100 xo buffers, 200 ce1, 400 xo path, 00 kept\n");
 	msm_clock_handoff_show(m);

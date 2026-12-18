@@ -109,10 +109,13 @@ int platform_cpu_disable(unsigned int cpu)
 	if (cpu == 0)
 		return -EPERM;
 	/*
-	 * Lumia 1520: a core released from the UEFI parking mailbox cannot be
-	 * parked again (no SCM boot address, no power collapse): no hotplug.
+	 * Lumia: a core released from the UEFI parking mailbox cannot be
+	 * parked again and there is no SCM boot address. It can only go
+	 * offline through the power collapse of lumia-tzpc.c, which comes
+	 * back through the mailbox. The policy (tz_restricted.cpu_down) was
+	 * checked in CPU_DOWN_PREPARE; here only what the core itself needs.
 	 */
-	if (msm_tz_restricted())
+	if (msm_tz_restricted() && !lumia_tzpc_cpu_allowed(cpu))
 		return -EPERM;
 	return 0;
 }
@@ -168,6 +171,16 @@ static int hotplug_cpu_check_callback(struct notifier_block *nfb,
 			pr_err_ratelimited("CPU0 hotplug is not supported\n");
 			return NOTIFY_BAD;
 		}
+		/*
+		 * Lumia: refuse here, before any other notifier has run.
+		 * Failing later, in platform_cpu_disable(), happens inside
+		 * stop_machine and unwinds the whole chain with
+		 * CPU_DOWN_FAILED.
+		 */
+		if (msm_tz_restricted() &&
+		    !msm_tz_restricted_cpu_down_ok(cpu,
+					action & CPU_TASKS_FROZEN))
+			return NOTIFY_BAD;
 		break;
 	default:
 		break;
@@ -193,6 +206,7 @@ int msm_platform_secondary_init(unsigned int cpu)
 #if defined(CONFIG_VFP) && defined (CONFIG_CPU_PM)
 	vfp_pm_resume();
 #endif
+	lumia_tzpc_secondary_init(cpu);
 	ret = msm_spm_set_low_power_mode(MSM_SPM_MODE_CLOCK_GATING, false);
 
 	return ret;

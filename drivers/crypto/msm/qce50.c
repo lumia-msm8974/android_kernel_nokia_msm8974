@@ -34,6 +34,7 @@
 #include <mach/clk.h>
 #include <mach/socinfo.h>
 #include <mach/qcrypto.h>
+#include <mach/tz-restricted.h>
 
 #include "qce.h"
 #include "qce50.h"
@@ -5177,6 +5178,12 @@ static int __qce_get_device_tree_data(struct platform_device *pdev,
 				"qcom,use-sw-aes-ccm-algo");
 	pce_dev->support_clk_mgmt_sus_res = of_property_read_bool(
 		(&pdev->dev)->of_node, "qcom,clk-mgmt-sus-res");
+	/*
+	 * Windows TrustZone: reconnecting the engine's BAM pipes on resume
+	 * leaves every core unable to wait in WFI, so leave the pipes alone.
+	 */
+	if (msm_tz_restricted())
+		pce_dev->support_clk_mgmt_sus_res = false;
 
 	if (of_property_read_u32((&pdev->dev)->of_node,
 				"qcom,bam-pipe-pair",

@@ -1146,6 +1146,15 @@ static int parse_cgroupfs_options(char *data, struct cgroup_sb_opts *opts)
 			opts->clone_children = true;
 			continue;
 		}
+		if (!strcmp(token, "cpuset_v2_mode")) {
+			/*
+			 * Android 16 mounts the cpuset hierarchy with this
+			 * option (Linux 4.14: a cpuset gets its CPUs back
+			 * when they come online again). Not implemented
+			 * here; accepted, or the mount fails.
+			 */
+			continue;
+		}
 		if (!strncmp(token, "release_agent=", 14)) {
 			/* Specifying two release agents is forbidden */
 			if (opts->release_agent)

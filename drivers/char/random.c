@@ -663,6 +663,24 @@ void add_device_randomness(const void *buf, unsigned int size)
 }
 EXPORT_SYMBOL(add_device_randomness);
 
+/*
+ * Interface for in-kernel drivers of true hardware RNGs: the data is mixed
+ * into a pool and @entropy bits are credited. As in
+ * add_interrupt_randomness(), the nonblocking pool gets it until that pool
+ * is initialized, so getrandom() callers do not have to wait for interrupts.
+ * Unlike upstream it never sleeps: there is no filler thread here.
+ */
+void add_hwgenerator_randomness(const char *buffer, size_t count,
+				size_t entropy)
+{
+	struct entropy_store *r;
+
+	r = nonblocking_pool.initialized ? &input_pool : &nonblocking_pool;
+	mix_pool_bytes(r, buffer, count, NULL);
+	credit_entropy_bits(r, entropy);
+}
+EXPORT_SYMBOL_GPL(add_hwgenerator_randomness);
+
 static struct timer_rand_state input_timer_state;
 
 /*

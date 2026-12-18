@@ -32,6 +32,7 @@
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include <trace/events/power.h>
+#include <mach/tz-restricted.h>
 
 static DEFINE_MUTEX(l2bw_lock);
 
@@ -240,6 +241,16 @@ static int msm_cpufreq_cpu_callback(struct notifier_block *nfb,
 	/* Fail hotplug until this driver can get CPU clocks */
 	if (!hotplug_ready)
 		return NOTIFY_BAD;
+
+	/*
+	 * Lumia: an offline core is in the same firmware power collapse as
+	 * an idle one (lumia-tzpc.c), where the CPU and L2 clocks keep their
+	 * votes. Leave them alone: on this firmware, reprogramming the mux,
+	 * HFPLL or regulator of a core that does not run resets the SoC
+	 * (clock-krait-8974.c).
+	 */
+	if (msm_tz_restricted())
+		return NOTIFY_OK;
 
 	switch (action & ~CPU_TASKS_FROZEN) {
 

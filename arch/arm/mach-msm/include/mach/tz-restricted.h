@@ -26,6 +26,18 @@ bool lumia_tzpc_mode_allowed(unsigned int cpu, int mode);
 unsigned int lumia_tzpc_l2_flag(unsigned int want);
 /* Deepest L2 SPM mode (MSM_SPM_L2_MODE_*) allowed at boot, -1 for none */
 int lumia_tzpc_l2_max(void);
+/*
+ * May a secondary CPU go offline? Only through the power collapse of
+ * lumia-tzpc.c, and only when the tz_restricted.cpu_down policy allows it.
+ * @tasks_frozen: the request comes from system suspend.
+ */
+bool msm_tz_restricted_cpu_down_ok(unsigned int cpu, bool tasks_frozen);
+/* A secondary CPU that went offline through lumia-tzpc.c is starting again */
+void lumia_tzpc_secondary_init(unsigned int cpu);
+/* platform_cpu_kill() gave up waiting for the power collapse of an offline CPU */
+void lumia_tzpc_kill_timeout(unsigned int cpu);
+/* True while such a CPU is still offline: it may be running */
+bool lumia_tzpc_offline_unseen(void);
 #else
 static inline bool msm_tz_restricted(void) { return false; }
 static inline bool msm_tz_restricted_early(void) { return false; }
@@ -33,6 +45,14 @@ static inline bool lumia_tzpc_cpu_allowed(unsigned int cpu) { return false; }
 static inline bool lumia_tzpc_mode_allowed(unsigned int cpu, int mode) { return false; }
 static inline unsigned int lumia_tzpc_l2_flag(unsigned int want) { return 0; }
 static inline int lumia_tzpc_l2_max(void) { return -1; }
+static inline bool msm_tz_restricted_cpu_down_ok(unsigned int cpu,
+						 bool tasks_frozen)
+{
+	return true;
+}
+static inline void lumia_tzpc_secondary_init(unsigned int cpu) { }
+static inline void lumia_tzpc_kill_timeout(unsigned int cpu) { }
+static inline bool lumia_tzpc_offline_unseen(void) { return false; }
 #endif
 
 #endif

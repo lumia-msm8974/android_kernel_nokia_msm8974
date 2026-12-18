@@ -30,6 +30,7 @@
 #include <linux/debugfs.h>
 #include <linux/syscore_ops.h>
 #include <linux/cpu.h>
+#include <mach/tz-restricted.h>
 #include <mach/msm_iomap.h>
 #include "krait-regulator-pmic.h"
 
@@ -1064,9 +1065,18 @@ static int krait_regulator_cpu_callback(struct notifier_block *nfb,
 		/*
 		 * cpu is offline at this point, force bhs on which ever cpu
 		 * this callback is running on
+		 *
+		 * Lumia: the core went offline on BHS (CPU_DOWN_PREPARE) and
+		 * is power collapsed by the firmware (lumia-tzpc.c). There is
+		 * nothing to switch, and the power gate of a core that does
+		 * not run is left alone on this firmware. force_bhs stays set
+		 * while the core is offline, so that voltage changes of the
+		 * other cores do not try to reach it.
 		 */
-		pr_debug("%s force BHS locally\n", kvreg->name);
-		__switch_to_using_bhs(kvreg);
+		if (!msm_tz_restricted()) {
+			pr_debug("%s force BHS locally\n", kvreg->name);
+			__switch_to_using_bhs(kvreg);
+		}
 		mutex_unlock(&pvreg->krait_power_vregs_lock);
 		break;
 	case CPU_ONLINE:
