@@ -55,6 +55,17 @@ static int prune_super(struct shrinker *shrink, struct shrink_control *sc)
 	sb = container_of(shrink, struct super_block, s_shrink);
 
 	/*
+	 * Only a count: do not take sb_lock and s_umount for it. Reclaim asks
+	 * every mounted filesystem at each pass, and the superblock cannot go
+	 * away before its shrinker is unregistered.
+	 */
+	if (!sc->nr_to_scan && !(sb->s_op && sb->s_op->nr_cached_objects)) {
+		total_objects = ACCESS_ONCE(sb->s_nr_dentry_unused) +
+				ACCESS_ONCE(sb->s_nr_inodes_unused);
+		return (total_objects / 100) * sysctl_vfs_cache_pressure;
+	}
+
+	/*
 	 * Deadlock avoidance.  We may hold various FS locks, and we don't want
 	 * to recurse into the FS that called us in clear_inode() and friends..
 	 */
