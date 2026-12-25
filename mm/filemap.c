@@ -10,6 +10,7 @@
  * the NFS filesystem used to do this differently, for example)
  */
 #include <linux/export.h>
+#include <linux/moduleparam.h>
 #include <linux/compiler.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
@@ -1555,6 +1556,20 @@ static int page_cache_read(struct file *file, pgoff_t offset)
  * Synchronous readahead happens when we don't even find
  * a page in the page cache at all.
  */
+/*
+ * Largest read around a page fault on a mapped file, in kB (0: no limit but
+ * the read_ahead_kb of the device, which sequential reads keep using).
+ */
+static unsigned int mmap_readaround_kb __read_mostly = 256;
+module_param(mmap_readaround_kb, uint, 0644);
+
+static unsigned long mmap_ra_pages(struct file_ra_state *ra)
+{
+	unsigned long limit = ACCESS_ONCE(mmap_readaround_kb) >> (PAGE_SHIFT - 10);
+
+	return limit ? min_t(unsigned long, limit, ra->ra_pages) : ra->ra_pages;
+}
+
 static void do_sync_mmap_readahead(struct vm_area_struct *vma,
 				   struct file_ra_state *ra,
 				   struct file *file,
@@ -1589,7 +1604,7 @@ static void do_sync_mmap_readahead(struct vm_area_struct *vma,
 	/*
 	 * mmap read-around
 	 */
-	ra_pages = max_sane_readahead(ra->ra_pages);
+	ra_pages = max_sane_readahead(mmap_ra_pages(ra));
 	ra->start = max_t(long, 0, offset - ra_pages / 2);
 	ra->size = ra_pages;
 	ra->async_size = ra_pages / 4;
@@ -1613,9 +1628,14 @@ static void do_async_mmap_readahead(struct vm_area_struct *vma,
 		return;
 	if (ra->mmap_miss > 0)
 		ra->mmap_miss--;
-	if (PageReadahead(page))
+	if (PageReadahead(page)) {
+		unsigned int saved = ra->ra_pages;
+
+		ra->ra_pages = mmap_ra_pages(ra);
 		page_cache_async_readahead(mapping, ra, file,
 					   page, offset, ra->ra_pages);
+		ra->ra_pages = saved;
+	}
 }
 
 /**
