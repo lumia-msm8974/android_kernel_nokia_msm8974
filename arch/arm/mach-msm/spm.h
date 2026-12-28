@@ -93,6 +93,7 @@ struct msm_spm_platform_data {
 
 int msm_spm_set_low_power_mode(unsigned int mode, bool notify_rpm);
 int msm_spm_set_vdd(unsigned int cpu, unsigned int vlevel);
+bool msm_spm_cpu_halted(unsigned int cpu);
 unsigned int msm_spm_get_vdd(unsigned int cpu);
 int msm_spm_turn_on_cpu_rail(unsigned long base, unsigned int cpu);
 

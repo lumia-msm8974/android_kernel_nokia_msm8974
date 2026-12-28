@@ -29,7 +29,7 @@ struct msm_spm_power_modes {
 	uint32_t mode;
 	bool notify_rpm;
 	uint32_t start_addr;
-
+	uint32_t len;
 };
 
 struct msm_spm_device {
@@ -187,6 +187,7 @@ static int __devinit msm_spm_dev_init(struct msm_spm_device *dev,
 						data->modes[i].cmd, &offset);
 		if (ret < 0)
 			goto spm_failed_init;
+		dev->modes[i].len = offset - dev->modes[i].start_addr;
 
 		dev->modes[i].mode = data->modes[i].mode;
 		dev->modes[i].notify_rpm = data->modes[i].notify_rpm;
@@ -199,6 +200,41 @@ spm_failed_init:
 	kfree(dev->modes);
 spm_failed_malloc:
 	return ret;
+}
+
+/**
+ * msm_spm_cpu_halted(): Is the core down in its standalone power collapse?
+ * @cpu: core id
+ *
+ * The question is for the hardware, not for a counter: yes only while the
+ * SAW2 of the core is inside that sequence, after its first step and before
+ * the last ones.
+ */
+bool msm_spm_cpu_halted(unsigned int cpu)
+{
+	struct msm_spm_device *dev = &per_cpu(msm_cpu_spm_device, cpu);
+	struct msm_spm_driver_data *drv = &dev->reg_data;
+	uint32_t i, ctl, sts;
+
+	if (!dev->initialized)
+		return false;
+
+	for (i = 0; i < dev->num_modes; i++)
+		if (dev->modes[i].mode == MSM_SPM_MODE_POWER_COLLAPSE &&
+		    !dev->modes[i].notify_rpm)
+			break;
+	if (i == dev->num_modes)
+		return false;
+
+	ctl = __raw_readl(drv->reg_base_addr +
+			  drv->reg_offsets[MSM_SPM_REG_SAW2_SPM_CTL]);
+	sts = __raw_readl(drv->reg_base_addr +
+			  drv->reg_offsets[MSM_SPM_REG_SAW2_SPM_STS]) & 0x7f;
+
+	return (ctl & BIT(0)) &&
+		((ctl >> 4) & 0x7f) == dev->modes[i].start_addr &&
+		sts > dev->modes[i].start_addr &&
+		sts < dev->modes[i].start_addr + dev->modes[i].len - 1;
 }
 
 /**
