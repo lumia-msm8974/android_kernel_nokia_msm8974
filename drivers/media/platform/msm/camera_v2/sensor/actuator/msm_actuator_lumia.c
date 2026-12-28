@@ -43,9 +43,37 @@ static int lumia_ois = 1;
 module_param(lumia_ois, int, 0644);
 MODULE_PARM_DESC(lumia_ois, "rear OIS: 0 off, 1 on (viewfinder mode)");
 
-/* Mode block applied once the controller is ready: 1 vf, 2 still, 3 video, 4 off. */
+/*
+ * Mode block: 1 viewfinder, 2 still, 3 video, 4 off. Applied once the
+ * controller is ready and again whenever the value changes: the camera HAL
+ * writes it when a preview starts, with or without the recording hint.
+ */
 static int lumia_ois_mode = 1;
-module_param(lumia_ois_mode, int, 0644);
+static struct msm_actuator_ctrl_t *lumia_ois_ctrl;
+
+static int lumia_ois_mode_set(const char *val, const struct kernel_param *kp)
+{
+	struct msm_actuator_ctrl_t *a = ACCESS_ONCE(lumia_ois_ctrl);
+	int mode, rc = kstrtoint(val, 0, &mode);
+
+	if (rc < 0)
+		return rc;
+	if (mode < 1 || mode > 4)
+		return -EINVAL;
+	ACCESS_ONCE(lumia_ois_mode) = mode;
+	if (a)
+		schedule_work(&a->ois_mode_work);
+	return 0;
+}
+
+static struct kernel_param_ops lumia_ois_mode_ops = {
+	.set = lumia_ois_mode_set,
+	.get = param_get_int,
+};
+module_param_cb(lumia_ois_mode, &lumia_ois_mode_ops, &lumia_ois_mode, 0644);
+MODULE_PARM_DESC(lumia_ois_mode, "rear OIS mode: 1 viewfinder, 2 still, 3 video, 4 off");
+
+static void msm_actuator_lumia_ois_mode_work(struct work_struct *work);
 
 enum { OIS_COLD, OIS_LOADING, OIS_READY, OIS_FAILED };
 enum { BLK_INIT, BLK_VF, BLK_STILL, BLK_VIDEO, BLK_OFF, BLK_DEINIT, BLK_NUM };
@@ -93,6 +121,8 @@ void msm_actuator_lumia_parse_dt(struct msm_actuator_ctrl_t *a,
 		a->ois_client.addr_type = MSM_CAMERA_I2C_WORD_ADDR;
 		mutex_init(&a->ois_lock);
 		INIT_WORK(&a->ois_work, msm_actuator_lumia_ois_work);
+		INIT_WORK(&a->ois_mode_work, msm_actuator_lumia_ois_mode_work);
+		lumia_ois_ctrl = a;
 	}
 }
 
@@ -307,6 +337,38 @@ static int lumia_module_id(struct msm_actuator_ctrl_t *a, u32 *id)
 	return rc;
 }
 
+/* Runs the block of the wanted mode. Called with ois_lock held. */
+static int ois_apply_mode(struct msm_actuator_ctrl_t *a,
+	const struct firmware *fw)
+{
+	int mode = ACCESS_ONCE(lumia_ois_mode), rc;
+
+	if (mode == a->ois_mode)
+		return 0;
+	rc = ois_run_block(a, fw, mode == 4 ? BLK_OFF : mode);
+	a->ois_mode = rc < 0 ? 0 : mode;
+	return rc;
+}
+
+/*
+ * The mode changed. Waits for a firmware download in progress; with the
+ * camera closed there is nothing to do, the next download applies it.
+ */
+static void msm_actuator_lumia_ois_mode_work(struct work_struct *work)
+{
+	struct msm_actuator_ctrl_t *a =
+		container_of(work, struct msm_actuator_ctrl_t, ois_mode_work);
+
+	mutex_lock(&a->ois_lock);
+	if (a->ois_state == OIS_READY && a->ois_fw) {
+		int old = a->ois_mode, rc = ois_apply_mode(a, a->ois_fw);
+
+		if (rc < 0 || old != a->ois_mode)
+			pr_info("mode %d -> %d (%d)\n", old, a->ois_mode, rc);
+	}
+	mutex_unlock(&a->ois_lock);
+}
+
 void msm_actuator_lumia_ois_work(struct work_struct *work)
 {
 	struct msm_actuator_ctrl_t *a =
@@ -314,7 +376,7 @@ void msm_actuator_lumia_ois_work(struct work_struct *work)
 	const struct firmware *fw = NULL;
 	char name[32];
 	u32 id = 0;
-	int rc, mode = lumia_ois_mode;
+	int rc;
 
 	mutex_lock(&a->ois_lock);
 	if (a->ois_state != OIS_LOADING)
@@ -350,9 +412,9 @@ void msm_actuator_lumia_ois_work(struct work_struct *work)
 		pr_err("init failed: %d\n", rc);
 		goto fail;
 	}
-	if (mode >= 1 && mode <= 4)
-		rc = ois_run_block(a, fw, mode == 4 ? BLK_OFF : mode);
-	pr_info("module %08x ready, mode %d (%d)\n", id, mode, rc);
+	a->ois_mode = 0;
+	rc = ois_apply_mode(a, fw);
+	pr_info("module %08x ready, mode %d (%d)\n", id, a->ois_mode, rc);
 	a->ois_fw = fw;
 	a->ois_state = OIS_READY;
 	/*
@@ -396,6 +458,7 @@ void msm_actuator_lumia_ois_stop(struct msm_actuator_ctrl_t *a)
 	if (!a->ois_present)
 		return;
 	cancel_work_sync(&a->ois_work);
+	cancel_work_sync(&a->ois_mode_work);
 	mutex_lock(&a->ois_lock);
 	if (a->ois_state == OIS_READY && a->ois_fw) {
 		ois_run_block(a, a->ois_fw, BLK_OFF);
@@ -405,6 +468,7 @@ void msm_actuator_lumia_ois_stop(struct msm_actuator_ctrl_t *a)
 	}
 	release_firmware(a->ois_fw);
 	a->ois_fw = NULL;
+	a->ois_mode = 0;
 	a->ois_state = OIS_COLD;
 	mutex_unlock(&a->ois_lock);
 }
