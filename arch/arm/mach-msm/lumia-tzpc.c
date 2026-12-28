@@ -55,6 +55,7 @@
 #include <linux/io.h>
 #include <linux/atomic.h>
 #include <linux/percpu.h>
+#include <asm/arch_timer.h>
 #include <asm/cacheflush.h>
 #include <asm/smp_plat.h>
 #include <mach/tz-restricted.h>
@@ -131,6 +132,95 @@ int lumia_tzpc_l2_max(void)
 	if (tzpc_l2 >= MSM_SPM_L2_MODE_POWER_COLLAPSE)
 		return MSM_SPM_L2_MODE_POWER_COLLAPSE;
 	return MSM_SPM_L2_MODE_GDHS;
+}
+
+/*
+ * The last core waits for the other three.
+ *
+ * lpm_levels and msm_pm_collapse() count a core as down before it has
+ * flushed its L1 and called the TrustZone, and the last core used to arm
+ * the L2 SAW2, choose the flag and flush the L2 on that count alone. Two
+ * things could go wrong:
+ *  - the last core reaches the TrustZone before the third one: the
+ *    TrustZone drops the "L2 off" flag of a core that is not the fourth
+ *    (0xfe80eb18), the L2 goes off anyway and nobody wipes it at the
+ *    resume;
+ *  - a core wakes up while the last one is still flushing, writes, and goes
+ *    down again with another flag: the last one is now the fourth, and its
+ *    old request makes the TrustZone wipe the L2 with those writes in it.
+ *
+ * Windows never decides on a count: its last core asks the hardware until
+ * each of the others is down (ntoskrnl 0x434a88, qcpep8974 0x43eda4 on the
+ * SPM_STS of the SAW2), and only then it arms the L2, flushes and calls the
+ * TrustZone. Same here. Any core that comes back while another one is still
+ * on its way finds itself last and waits for it, so the last core to enter
+ * the TrustZone is always the one that decided and flushed. Windows stops
+ * with a bugcheck if the wait has no end; here the core stays up and tries
+ * again at the next idle.
+ */
+#define TZPC_WAIT_US	10000
+#define TZPC_TICKS_US	19	/* 19.2 MHz */
+
+static bool tzpc_wait = true;
+module_param_named(wait, tzpc_wait, bool, 0644);
+MODULE_PARM_DESC(wait, "the last core waits until the others are down");
+static unsigned int tzpc_wait_done, tzpc_wait_busy, tzpc_wait_max;
+static unsigned int tzpc_wait_notlast, tzpc_wait_irq, tzpc_wait_late;
+module_param_named(wait_done, tzpc_wait_done, uint, 0444);
+module_param_named(wait_busy, tzpc_wait_busy, uint, 0444);
+module_param_named(wait_max_us, tzpc_wait_max, uint, 0644);
+module_param_named(wait_notlast, tzpc_wait_notlast, uint, 0444);
+module_param_named(wait_irq, tzpc_wait_irq, uint, 0444);
+module_param_named(wait_late, tzpc_wait_late, uint, 0444);
+
+bool lumia_tzpc_wait(void)
+{
+	return tzpc_wait && lumia_tzpc_l2_max() >= MSM_SPM_L2_MODE_GDHS;
+}
+
+/* Interrupts are masked here: is one waiting for this core? */
+static bool tzpc_irq_pending(void)
+{
+	u32 isr;
+
+	asm volatile("mrc p15, 0, %0, c12, c1, 0" : "=r" (isr));
+	return isr & (PSR_I_BIT | PSR_F_BIT);
+}
+
+enum lumia_halt lumia_tzpc_wait_halted(bool (*last)(unsigned int turn),
+				       unsigned int turn)
+{
+	unsigned int cpu, me = smp_processor_id();
+	u32 start = (u32)arch_counter_get_cntpct(), ticks = 0;
+	bool busy = false;
+
+	for_each_online_cpu(cpu) {
+		if (cpu == me)
+			continue;
+		while (!msm_spm_cpu_halted(cpu)) {
+			busy = true;
+			if (!last(turn)) {
+				tzpc_wait_notlast++;
+				return LUMIA_HALT_NOT_LAST;
+			}
+			if (tzpc_irq_pending()) {
+				tzpc_wait_irq++;
+				return LUMIA_HALT_GIVE_UP;
+			}
+			ticks = (u32)arch_counter_get_cntpct() - start;
+			if (ticks > TZPC_WAIT_US * TZPC_TICKS_US) {
+				tzpc_wait_late++;
+				return LUMIA_HALT_GIVE_UP;
+			}
+			cpu_relax();
+		}
+	}
+	tzpc_wait_done++;
+	if (busy)
+		tzpc_wait_busy++;
+	if (ticks / TZPC_TICKS_US > tzpc_wait_max)
+		tzpc_wait_max = ticks / TZPC_TICKS_US;
+	return LUMIA_HALT_ALL;
 }
 
 bool lumia_tzpc_mode_allowed(unsigned int cpu, int mode)

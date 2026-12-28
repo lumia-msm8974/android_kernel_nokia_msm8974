@@ -79,6 +79,7 @@ struct lpm_system_state {
 	bool no_l2_saw;
 	struct spinlock sync_lock;
 	int num_cores_in_sync;
+	unsigned int turn;	/* times the last core changed */
 };
 
 static struct lpm_system_state sys_state;
@@ -336,7 +337,7 @@ static int lpm_system_mode_select(
 }
 
 static void lpm_system_prepare(struct lpm_system_state *system_state,
-		int index, bool from_idle)
+		int index, bool from_idle, unsigned int turn)
 {
 	struct lpm_system_level *lvl;
 	struct clock_event_device *bc = tick_get_broadcast_device()->evtdev;
@@ -348,7 +349,8 @@ static void lpm_system_prepare(struct lpm_system_state *system_state,
 
 	spin_lock(&system_state->sync_lock);
 	if (index < 0 ||
-			num_powered_cores != system_state->num_cores_in_sync) {
+			num_powered_cores != system_state->num_cores_in_sync ||
+			(turn && turn != system_state->turn)) {
 		spin_unlock(&system_state->sync_lock);
 		return;
 	}
@@ -695,7 +697,7 @@ static inline void lpm_cpu_unprepare(struct lpm_system_state *system_state,
 }
 
 static int lpm_system_select(struct lpm_system_state *system_state,
-		int cpu_index, bool from_idle)
+		int cpu_index, bool from_idle, unsigned int *turn)
 {
 	uint64_t us = (~0ULL);
 	struct clock_event_device *ed;
@@ -703,6 +705,7 @@ static int lpm_system_select(struct lpm_system_state *system_state,
 	int i;
 	bool last_core_down;
 
+	*turn = 0;
 	if (cpu_level->mode < system_state->sync_cpu_mode)
 		return -EINVAL;
 
@@ -710,6 +713,11 @@ static int lpm_system_select(struct lpm_system_state *system_state,
 
 	last_core_down =
 		(++system_state->num_cores_in_sync == num_powered_cores);
+	if (last_core_down) {
+		if (!++system_state->turn)	/* 0 = not the last */
+			system_state->turn++;
+		*turn = system_state->turn;
+	}
 
 	if (!system_state->system_level) {
 		spin_unlock(&system_state->sync_lock);
@@ -739,19 +747,39 @@ static int lpm_system_select(struct lpm_system_state *system_state,
 	return lpm_system_mode_select(system_state, (uint32_t)(us), from_idle);
 }
 
+/* Is this core still the last one, with all the others counted? */
+static bool lpm_still_last(unsigned int turn)
+{
+	return ACCESS_ONCE(sys_state.turn) == turn &&
+		ACCESS_ONCE(sys_state.num_cores_in_sync) == num_powered_cores;
+}
+
 static void lpm_enter_low_power(struct lpm_system_state *system_state,
 		int cpu_index, bool from_idle)
 {
 	int idx;
+	unsigned int turn;
+	enum lumia_halt others = LUMIA_HALT_ALL;
 	struct lpm_cpu_level *cpu_level = &system_state->cpu_level[cpu_index];
 
 	lpm_cpu_prepare(system_state, cpu_index, from_idle);
 
-	idx = lpm_system_select(system_state, cpu_index, from_idle);
+	idx = lpm_system_select(system_state, cpu_index, from_idle, &turn);
 
-	lpm_system_prepare(system_state, idx, from_idle);
+	/*
+	 * Lumia: before the L2 is armed and flushed the others must be down,
+	 * whatever idx is: one of them may still carry an older request.
+	 */
+	if (!lumia_tzpc_wait())
+		turn = 0;
+	if (turn)
+		others = lumia_tzpc_wait_halted(lpm_still_last, turn);
 
-	msm_cpu_pm_enter_sleep(cpu_level->mode, from_idle);
+	if (others == LUMIA_HALT_ALL)
+		lpm_system_prepare(system_state, idx, from_idle, turn);
+
+	if (others != LUMIA_HALT_GIVE_UP)
+		msm_cpu_pm_enter_sleep(cpu_level->mode, from_idle);
 
 	lpm_system_unprepare(system_state, cpu_index, from_idle);
 
