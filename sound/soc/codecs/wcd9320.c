@@ -5248,6 +5248,42 @@ static void taiko_set_rxsb_port_format(struct snd_pcm_hw_params *params,
 	}
 }
 
+static void taiko_set_txsb_port_format(struct snd_pcm_hw_params *params,
+				       struct snd_soc_dai *dai)
+{
+	struct snd_soc_codec *codec = dai->codec;
+	struct taiko_priv *taiko_p = snd_soc_codec_get_drvdata(codec);
+	struct wcd9xxx_codec_dai_data *cdc_dai = &taiko_p->dai[dai->id];
+	struct wcd9xxx_ch *ch;
+	u8 bit_sel, field_shift;
+	int port;
+
+	switch (params_format(params)) {
+	case SNDRV_PCM_FORMAT_S16_LE:
+		bit_sel = 0x2;
+		cdc_dai->bit_width = 16;
+		break;
+	case SNDRV_PCM_FORMAT_S24_LE:
+		bit_sel = 0x0;
+		cdc_dai->bit_width = 24;
+		break;
+	default:
+		dev_err(codec->dev, "Invalid format\n");
+		return;
+	}
+
+	/* ports 1-6 have the width in bits 4-5, ports 7-10 in bits 5-6 */
+	list_for_each_entry(ch, &cdc_dai->wcd9xxx_ch_list, list) {
+		port = ch->port + 1;
+		if (port < 1 || port > 10)
+			continue;
+		field_shift = port <= 6 ? 4 : 5;
+		snd_soc_update_bits(codec,
+				    TAIKO_A_CDC_CONN_TX_SB_B1_CTL + port - 1,
+				    0x3 << field_shift, bit_sel << field_shift);
+	}
+}
+
 static int taiko_hw_params(struct snd_pcm_substream *substream,
 			    struct snd_pcm_hw_params *params,
 			    struct snd_soc_dai *dai)
@@ -5330,6 +5366,8 @@ static int taiko_hw_params(struct snd_pcm_substream *substream,
 			snd_soc_update_bits(codec, TAIKO_A_CDC_CLK_TX_I2S_CTL,
 					    0x07, tx_fs_rate);
 		} else {
+			if (dai->id != AIF4_VIFEED)
+				taiko_set_txsb_port_format(params, dai);
 			taiko->dai[dai->id].rate   = params_rate(params);
 		}
 		break;
@@ -5485,7 +5523,7 @@ static struct snd_soc_dai_driver taiko_dai[] = {
 		.capture = {
 			.stream_name = "AIF1 Capture",
 			.rates = WCD9320_RATES,
-			.formats = TAIKO_FORMATS,
+			.formats = TAIKO_FORMATS_S16_S24_LE,
 			.rate_max = 192000,
 			.rate_min = 8000,
 			.channels_min = 1,
