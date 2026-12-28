@@ -120,6 +120,8 @@ struct msm_actuator_ctrl_t {
 	const struct firmware *ois_fw;
 	struct mutex ois_lock;
 	struct work_struct ois_work;
+	struct work_struct ois_mode_work;
+	int ois_mode;		/* block running on the controller, 0 none */
 	struct msm_camera_i2c_client ois_client;
 	struct msm_camera_cci_client ois_cci;
 };
