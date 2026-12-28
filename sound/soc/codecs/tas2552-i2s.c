@@ -246,10 +246,7 @@ static int tas2552_classd_event(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		/* Same values as the mainline post-PMU sequence */
-		snd_soc_write(codec, TAS2552_RESERVED_0D, 0xc0);
-		snd_soc_update_bits(codec, TAS2552_LIMIT_RATE_HYS, (1 << 5),
-				    (1 << 5));
+		snd_soc_write(codec, TAS2552_RESERVED_0D, 0xa9);
 		snd_soc_update_bits(codec, TAS2552_CFG_2, 1, 0);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
@@ -259,7 +256,6 @@ static int tas2552_classd_event(struct snd_soc_dapm_widget *w,
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_update_bits(codec, TAS2552_CFG_2, 1, 1);
-		snd_soc_update_bits(codec, TAS2552_LIMIT_RATE_HYS, (1 << 5), 0);
 		snd_soc_write(codec, TAS2552_RESERVED_0D, 0xbe);
 		break;
 	}
@@ -751,8 +747,17 @@ static int tas2552_codec_probe(struct snd_soc_codec *codec)
 	snd_soc_write(codec, TAS2552_OUTPUT_DATA,
 		      TAS2552_PDM_DATA_SEL_V_I |
 		      TAS2552_R_DATA_OUT(TAS2552_DATA_OUT_V_DATA));
-	snd_soc_write(codec, TAS2552_BOOST_APT_CTRL, TAS2552_APT_DELAY_200 |
+	snd_soc_write(codec, TAS2552_BOOST_APT_CTRL, TAS2552_APT_DELAY_50 |
 						     TAS2552_APT_THRESH_20_17);
+	/*
+	 * Limiter as in the original configuration of the phone. With the
+	 * +15 dB speaker gain it holds back loud, long passages instead of
+	 * letting them clip; the reset values only act on a flat battery.
+	 */
+	snd_soc_write(codec, TAS2552_BTIP, 0x8a);
+	snd_soc_write(codec, TAS2552_BTS_CTRL, 0xd0);
+	snd_soc_write(codec, TAS2552_LIMIT_RATE_HYS, 0x38);
+	snd_soc_write(codec, TAS2552_LIMIT_RELEASE, 0x08);
 	snd_soc_write(codec, TAS2552_CFG_2, TAS2552_BOOST_EN | TAS2552_APT_EN |
 					    TAS2552_LIM_EN);
 
